@@ -1,6 +1,7 @@
 package com.sreyes.finscope.controller;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -15,7 +16,10 @@ import com.sreyes.finscope.api.model.CategoryResponse;
 import com.sreyes.finscope.api.model.CategoryScope;
 import com.sreyes.finscope.api.model.Currency;
 import com.sreyes.finscope.api.model.TransactionTypeResponse;
+import com.sreyes.finscope.api.model.CreateTransactionRequest;
 import com.sreyes.finscope.config.TimeConfig;
+import com.sreyes.finscope.exception.custom.CategoryNotApplicableException;
+import com.sreyes.finscope.exception.custom.CategoryNotFoundException;
 import com.sreyes.finscope.exception.custom.DateNotFoundException;
 import com.sreyes.finscope.exception.custom.TransactionNotFoundException;
 import com.sreyes.finscope.exception.custom.TransactionTypeNotFoundException;
@@ -301,6 +305,83 @@ class TransactionControllerTest {
         .expectStatus().isNotFound()
         .expectBody()
         .jsonPath("$.code").isEqualTo("TRANSACTION_TYPE_NOT_FOUND");
+  }
+
+  /*
+   * Registro rápido (Quick Capture). La pantalla de captura del cliente no tiene endpoint
+   * propio: manda a este mismo alta el cuerpo mínimo —importe, tipo, categoría y, si acaso,
+   * descripción— y deja que la fecha, la moneda y los tags tomen sus valores por defecto.
+   * Estas pruebas fijan que ese cuerpo sigue siendo válido y que pasa por las mismas reglas.
+   */
+
+  @Test
+  @DisplayName("Acepta el cuerpo mínimo del registro rápido y deja los opcionales sin informar")
+  void createsTransactionFromMinimalQuickCaptureBody() {
+    when(transactionCommandService.createTransaction(eq(USER_ID), any()))
+        .thenReturn(Mono.just(savedTransaction()));
+    when(transactionQueryService.getTransactionById(USER_ID, 1L))
+        .thenReturn(Mono.just(transactionResponse()));
+
+    webTestClient.post().uri("/transactions")
+        .bodyValue(Map.of("amount", 18.50, "transactionTypeId", 2, "categoryId", 4,
+            "description", "Almuerzo"))
+        .exchange()
+        .expectStatus().isCreated()
+        .expectBody()
+        .jsonPath("$.id").isEqualTo(1);
+
+    ArgumentCaptor<CreateTransactionRequest> captor =
+        ArgumentCaptor.forClass(CreateTransactionRequest.class);
+    verify(transactionCommandService).createTransaction(eq(USER_ID), captor.capture());
+    CreateTransactionRequest request = captor.getValue();
+    assertEquals(0, new BigDecimal("18.50").compareTo(request.getAmount()));
+    assertEquals(2L, request.getTransactionTypeId());
+    assertEquals(4L, request.getCategoryId());
+    assertEquals("Almuerzo", request.getDescription());
+    // Sin fecha se registra ahora, sin moneda la base y sin tags ninguno: lo decide el
+    // servicio, así que aquí solo debe llegar lo que mandó el cliente.
+    assertNull(request.getDate());
+    assertNull(request.getExchangeRate());
+    assertNull(request.getTags());
+  }
+
+  @Test
+  @DisplayName("Rechaza con 400 el registro rápido sin categoría")
+  void rejectsQuickCaptureWithoutCategory() {
+    webTestClient.post().uri("/transactions")
+        .bodyValue(Map.of("amount", 18.50, "transactionTypeId", 2))
+        .exchange()
+        .expectStatus().isBadRequest()
+        .expectBody()
+        .jsonPath("$.code").isEqualTo("VALIDATION_ERROR");
+  }
+
+  @Test
+  @DisplayName("Traduce en 404 la categoría de otro usuario, igual que una inexistente")
+  void translatesForeignCategoryIntoNotFound() {
+    when(transactionCommandService.createTransaction(eq(USER_ID), any()))
+        .thenReturn(Mono.error(new CategoryNotFoundException("Category not found with id: 99")));
+
+    webTestClient.post().uri("/transactions")
+        .bodyValue(Map.of("amount", 18.50, "transactionTypeId", 2, "categoryId", 99))
+        .exchange()
+        .expectStatus().isNotFound()
+        .expectBody()
+        .jsonPath("$.code").isEqualTo("CATEGORY_NOT_FOUND");
+  }
+
+  @Test
+  @DisplayName("Traduce en 400 una categoría que no admite egresos")
+  void translatesCategoryNotApplicable() {
+    when(transactionCommandService.createTransaction(eq(USER_ID), any()))
+        .thenReturn(Mono.error(new CategoryNotApplicableException("Sueldo")));
+
+    webTestClient.post().uri("/transactions")
+        .bodyValue(Map.of("amount", 18.50, "transactionTypeId", 2, "categoryId", 5))
+        .exchange()
+        .expectStatus().isBadRequest()
+        .expectBody()
+        .jsonPath("$.code").isEqualTo("CATEGORY_NOT_APPLICABLE");
   }
 
   @Test
