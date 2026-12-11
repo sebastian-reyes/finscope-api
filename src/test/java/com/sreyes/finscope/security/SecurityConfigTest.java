@@ -9,6 +9,7 @@ import com.sreyes.finscope.util.mapper.TransactionTypeMapperImpl;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -73,6 +74,19 @@ class SecurityConfigTest {
   @DisplayName("Rechaza una petición sin token")
   void rejectsRequestWithoutToken() {
     webTestClient.get().uri(PROTECTED_PATH)
+        .exchange()
+        .expectStatus().isUnauthorized()
+        .expectBody()
+        .jsonPath("$.code").isEqualTo("UNAUTHENTICATED");
+  }
+
+  @Test
+  @DisplayName("Rechaza registrar un movimiento sin token, también desde el registro rápido")
+  void rejectsTransactionCreationWithoutToken() {
+    // El registro rápido reutiliza el alta normal: no existe un camino anónimo para crear
+    // movimientos, ni siquiera para clientes como los Atajos de iOS.
+    webTestClient.post().uri("/transactions")
+        .bodyValue(Map.of("amount", 18.50, "transactionTypeId", 2, "categoryId", 4))
         .exchange()
         .expectStatus().isUnauthorized()
         .expectBody()
